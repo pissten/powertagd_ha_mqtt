@@ -337,9 +337,9 @@ def ensure_device_configured(client, device_id, force=False):
         "identifiers": [f"powertag_{device_id}"],
         "name": name or f"PowerTag {device_id}",
         "manufacturer": "Schneider Electric",
-        "model": meta.get("model", "PowerTag Zigbee"),
-        "sw_version": meta.get("fw_ver", "Unknown"),
-        "serial_number": meta.get("serial", "Unknown"),
+        "model": clean_text(meta.get("model")) if meta.get("model") else "PowerTag Zigbee",
+        "sw_version": clean_text(meta.get("fw_ver")) if meta.get("fw_ver") else "Unknown",
+        "serial_number": clean_text(meta.get("serial")) if meta.get("serial") else "Unknown",
         "via_device": "powertagd_bridge"
     }
 
@@ -390,6 +390,13 @@ def clear_alias(client, slug):
         client.publish(f"powertag/{slug}/{cluster}", b"", qos=1, retain=True)
 
 
+def purge_legacy_cmd_discovery(client):
+    """Clear stale retained MQTT discovery topics from before powertag/cmd filtering."""
+    for metric in SENSOR_CONFIG:
+        discovery_topic = f"{DISCOVERY_PREFIX}/sensor/powertag_cmd/{metric}/config"
+        client.publish(discovery_topic, "", retain=True)
+
+
 def republish_known(client):
     global configured_bridge
     with lock:
@@ -398,6 +405,7 @@ def republish_known(client):
         for device_id in known_device_ids():
             clusters = state.get(device_id, {}).get("clusters", {})
             copies[device_id] = dict(clusters) if isinstance(clusters, dict) else {}
+    purge_legacy_cmd_discovery(client)
     ensure_bridge_configured(client)
     for device_id, clusters in copies.items():
         ensure_device_configured(client, device_id, force=True)
@@ -508,9 +516,11 @@ def on_message(client, userdata, msg):
 
                 updated_meta = False
                 for key in ["fw_ver", "model", "serial"]:
-                    if key in payload and payload[key] != device_metadata[device_id].get(key):
-                        device_metadata[device_id][key] = clean_text(payload[key])
-                        updated_meta = True
+                    if key in payload and payload[key] is not None:
+                        cleaned = clean_text(payload[key])
+                        if cleaned and cleaned != device_metadata[device_id].get(key):
+                            device_metadata[device_id][key] = cleaned
+                            updated_meta = True
 
             if device_id not in configured_devices or updated_meta:
                 ensure_device_configured(client, device_id, force=updated_meta)
